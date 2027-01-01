@@ -1,0 +1,276 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-rkySHuQ83SrGLGzRhcHyxlDO/lhQFWvBx/BhL7DE9rk=' 'wasm-unsafe-eval' blob: https://cdnjs.cloudflare.com/ajax/libs/ https://cdn.jsdelivr.net/npm/; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; media-src 'self' blob: data:; connect-src 'self' blob: data: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://huggingface.co https://*.huggingface.co https://*.hf.co; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="author" content="David Ademolu"><!-- Copyright (c) 2027 David Ademolu. All rights reserved. -->
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="manifest" href="manifest.webmanifest"><link rel="icon" type="image/svg+xml" href="icon.svg"><link rel="icon" type="image/png" sizes="192x192" href="icon-192.png"><link rel="apple-touch-icon" href="icon-180.png"><title>DA Video Master: Screen recording, video editing and video player</title>
+<style>
+:root{--bg:#eef2f4;--card:#fff;--ink:#102a37;--mute:#5a707b;--line:#cbd7dd;--rec:#e0313f;--acc:#0b7285;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0c1a22;--card:#142833;--ink:#e8f1f4;--mute:#93abb6;--line:#294450;--rec:#ff5560;--acc:#43c1d4;color-scheme:dark}}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif;padding-bottom:90px}
+main{max-width:860px;margin:auto;padding:16px}h1{font-size:1.6rem;margin:0;font-stretch:condensed}h2{font-size:1.1rem}
+nav,.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+button,select,input,.file{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:7px 12px}
+button,.file{cursor:pointer}button:disabled{opacity:.4}.on{background:var(--acc);color:var(--bg)}
+input[type=range]{flex:1;min-width:120px;padding:0;accent-color:var(--acc)}input[type=checkbox]{accent-color:var(--acc)}
+video,canvas{width:100%;max-height:60vh;background:#000;border-radius:8px}
+.big{width:104px;height:104px;border-radius:50%;background:var(--rec);color:#fff;border:8px solid var(--line);font-weight:700;display:block;margin:20px auto}
+.bar{position:fixed;bottom:12px;left:50%;transform:translateX(-50%);display:flex;gap:8px;align-items:center;background:var(--card);border:2px solid var(--rec);border-radius:40px;padding:8px 14px;white-space:nowrap;z-index:3}
+.toasts{position:fixed;top:10px;right:10px;z-index:4}.toasts div{background:var(--ink);color:var(--bg);padding:8px 14px;border-radius:6px;margin-bottom:6px}
+li{margin:6px 0}.muted{color:var(--mute)}
+.bar.paused{border-color:#e8a317}.tl{display:flex;gap:2px;overflow-x:auto}.tl button{flex-basis:0;min-width:56px;padding:12px 4px;white-space:nowrap}.head{width:100%}.lab{width:130px}.export{margin-left:auto;background:var(--rec);color:#fff}details{margin:8px 0}summary{cursor:pointer;font-weight:600}
+</style></head><body><div id="root"><main>Loading…</main></div>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.3.1/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.3.1/umd/react-dom.production.min.js"></script>
+<script crossorigin src="https://cdn.jsdelivr.net/npm/htm@3.1.1/dist/htm.umd.js"></script>
+<script>
+const {useState,useEffect,useRef}=React, h=htm.bind(React.createElement);
+let dbp;
+const db=()=>dbp||(dbp=new Promise((ok,no)=>{const r=indexedDB.open('davm',1);r.onupgradeneeded=()=>r.result.createObjectStore('c',{keyPath:'id'});r.onsuccess=()=>ok(r.result);r.onerror=no}));
+const store=async(mode,fn)=>{const d=await db();return new Promise((ok,no)=>{const t=d.transaction('c',mode),q=fn(t.objectStore('c'));t.oncomplete=()=>ok(q.result);t.onerror=t.onabort=no})};
+const fmt=s=>isFinite(s)?Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0'):'0:00';
+const mime=f=>[...({h264:['video/mp4;codecs=avc1.640034,mp4a.40.2','video/mp4;codecs=avc1.42E01E,mp4a.40.2'],h265:['video/mp4;codecs=hvc1.1.6.L153.B0,mp4a.40.2','video/mp4;codecs=hvc1']}[f]||[]),'video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm','video/mp4'].find(t=>MediaRecorder.isTypeSupported(t));
+const RATE={144:3e5,360:1e6,480:25e5,720:5e6,1080:8e6,1440:16e6,2160:35e6};
+const save=(blob,name)=>{const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name+(blob.type.includes('mp4')?'.mp4':'.webm');a.click();setTimeout(()=>URL.revokeObjectURL(a.href),9000)};
+// Browser recordings lack a duration; seeking far ahead makes the browser work it out
+const fixDur=(v,done)=>{if(v.duration!==Infinity)return done(v.duration);v.ondurationchange=()=>{if(v.duration!==Infinity){v.ondurationchange=null;v.currentTime=0;done(v.duration)}};v.currentTime=1e101};
+const useUrl=blob=>{const [u,set]=useState('');useEffect(()=>{if(!blob){set('');return}const x=URL.createObjectURL(blob);set(x);return()=>URL.revokeObjectURL(x)},[blob]);return u};
+
+function Advice({use}){
+ const c=navigator.hardwareConcurrency||4,m=navigator.deviceMemory,px=Math.min(screen.width,screen.height)*devicePixelRatio;
+ const lvl=c>=8&&(!m||m>=8)?2:c>=4&&(!m||m>=4)?1:0, res=[720,1080,1440][lvl], fit=px<900?Math.min(res,720):res, fps=lvl?30:24;
+ return h`<p className="muted">This device: ${c} processor threads${m?', about '+m+' GB memory or more':''}. Suggested: ${fit}p at ${fps} fps, H.264. <button onClick=${()=>use({res:fit,fps,format:'h264'})}>Use these</button></p>`
+}
+const LABEL={idle:'⚪ Ready',starting:'⏳ Starting',recording:'🔴 Recording',paused:'⏸ Paused'};
+function Recorder({prefs,add,notify,settings}){
+ const [state,setState]=useState('idle'),[time,setTime]=useState(0),[mic,setMic]=useState(false),[inner,setInner]=useState(true),[last,setLast]=useState(null);
+ const rec=useRef(),live=useRef(),act=useRef({}),url=useUrl(last&&last.blob);
+ useEffect(()=>{if(state!=='recording')return;let t=Date.now();const i=setInterval(()=>{const n=Date.now();setTime(x=>x+(n-t)/1000);t=n},500);return()=>clearInterval(i)},[state]);
+ useEffect(()=>{if(+prefs.stopAfter&&time>=prefs.stopAfter*60&&state==='recording')rec.current.stop()},[time]);
+ const start=async()=>{
+  const md=navigator.mediaDevices;if(!md||!md.getDisplayMedia)return notify('This browser cannot record the screen. Phones need a native app; on a computer use Chrome, Edge or Firefox.');
+  let screenS,voice,ctx;setState('starting');
+  try{
+   screenS=await md.getDisplayMedia({video:{displaySurface:'monitor',height:{ideal:+prefs.res},frameRate:{ideal:+prefs.fps}},audio:inner,systemAudio:inner?'include':'exclude'});
+   if(mic)voice=await md.getUserMedia({audio:{noiseSuppression:prefs.noise,echoCancellation:prefs.noise}}).catch(()=>{notify('Microphone blocked, recording without it')});
+   if(inner&&!screenS.getAudioTracks().length)notify('No internal audio was shared. Tick “share audio” in the share window.');
+   let audio=screenS.getAudioTracks();
+   if(voice){ctx=new AudioContext();const out=ctx.createMediaStreamDestination();[screenS,voice].forEach(x=>x.getAudioTracks().length&&ctx.createMediaStreamSource(x).connect(out));audio=out.stream.getAudioTracks()}
+   for(let i=+prefs.delay;i>0;i--){notify('Recording in '+i);await new Promise(ok=>setTimeout(ok,1000))}
+   const stream=new MediaStream([...screenS.getVideoTracks(),...audio]),chunks=[],r=new MediaRecorder(stream,{mimeType:mime(prefs.format),videoBitsPerSecond:RATE[prefs.res],audioBitsPerSecond:+prefs.abr});
+   r.ondataavailable=e=>e.data.size&&chunks.push(e.data);
+   r.onstop=()=>{[screenS,voice].forEach(x=>x&&x.getTracks().forEach(t=>t.stop()));ctx&&ctx.close();live.current.srcObject=null;
+    const clip={id:Date.now(),name:'Recording '+new Date().toLocaleString().replace(/[\/:,]/g,'-'),blob:new Blob(chunks,{type:r.mimeType})};
+    setState('idle');setLast(clip);add(clip);notify('Recording saved to your library');if(prefs.auto)save(clip.blob,clip.name)};
+   screenS.getVideoTracks()[0].onended=()=>r.state!=='inactive'&&r.stop();
+   rec.current=r;live.current.srcObject=stream;r.start(1000);setTime(0);setLast(null);setState('recording');notify('Recording started')
+  }catch(e){[screenS,voice].forEach(x=>x&&x.getTracks().forEach(t=>t.stop()));ctx&&ctx.close();setState('idle');notify('Recording did not start. Allow screen sharing and try again.')}
+ };
+ const pause=()=>{const r=rec.current;if(!r||r.state==='inactive')return;const p=r.state==='recording';r[p?'pause':'resume']();setState(p?'paused':'recording')};
+ const stop=()=>rec.current&&rec.current.state!=='inactive'&&rec.current.stop();
+ act.current={pause,stop};const pill=useRef();useEffect(()=>{if(pill.current)pill.current.textContent=LABEL[state]},[state]);
+ const float=async face=>{
+  if(!window.documentPictureInPicture)return notify('Floating controls need Chrome or Edge on a computer.');
+  const w=await documentPictureInPicture.requestWindow({width:280,height:face?260:80}),d=w.document;
+  if(face){const v=d.createElement('video');v.autoplay=v.muted=true;v.style.cssText='width:100%;transform:scaleX(-1)';d.body.append(v);
+   navigator.mediaDevices.getUserMedia({video:true}).then(s=>{v.srcObject=s;w.addEventListener('pagehide',()=>s.getTracks().forEach(t=>t.stop()));if(w.closed)s.getTracks().forEach(t=>t.stop())}).catch(()=>notify('Camera blocked'))}
+  const tag=d.createElement('b');tag.textContent=LABEL[state];pill.current=tag;d.body.append(tag);
+  [['⏯ Pause / resume','pause'],['⏹ Stop','stop']].forEach(([l,k])=>{const b=d.createElement('button');b.textContent=l;b.onclick=()=>act.current[k]();d.body.append(b)})
+ };
+ const box=(v,set,l)=>h`<label><input type="checkbox" checked=${v} onChange=${e=>set(e.target.checked)}/> ${l}</label>`;
+ const busy=state==='recording'||state==='paused';
+ return h`<section>
+  <video ref=${live} autoPlay muted playsInline hidden=${!busy}></video>
+  <video src=${url||undefined} controls hidden=${!last||state!=='idle'}></video>
+  ${state==='idle'&&h`<div><button className="big" onClick=${start}>Record</button>
+   <div className="row">${box(inner,setInner,'Record internal audio')}${box(mic,setMic,'Microphone')}</div>
+   <p className="muted">To record other apps with this one minimised, choose “Entire screen” in the share window.</p></div>`}
+  ${state==='starting'&&h`<p>Getting ready…</p>`}
+  <div className="row">${prefs.float&&h`<button onClick=${()=>float(false)}>Float controls</button>`}<button onClick=${()=>float(true)}>Face camera</button></div>
+  ${last&&state==='idle'&&h`<button onClick=${()=>save(last.blob,last.name)}>Download recording</button>`}
+  ${busy&&h`<div className=${'bar '+state}><b>${LABEL[state]} ${fmt(time)}</b><button onClick=${pause}>${state==='paused'?'▶ Resume':'⏸ Pause'}</button><button onClick=${stop}>⏹ Stop</button><button onClick=${settings}>⚙</button></div>`}
+ </section>`
+}
+const MB='https://cdn.jsdelivr.net/npm/mediabunny@1.46.0/+esm';
+const getMeta=blob=>new Promise((ok,no)=>{const v=document.createElement('video');v.preload='metadata';v.onloadedmetadata=()=>fixDur(v,d=>ok({dur:d,w:v.videoWidth,h:v.videoHeight}));v.onerror=no;v.src=URL.createObjectURL(blob)});
+const cache=new WeakMap(),decode=(c,b)=>cache.get(b)||cache.set(b,b.arrayBuffer().then(a=>c.decodeAudioData(a)).catch(()=>null)).get(b);
+const len=(s,sp)=>(s.to-s.from)/sp;
+function layout(segs,o){const p=[];let t=0;const push=(l,x)=>{p.push({start:t,len:l,...x});t+=l};if(o.intro)push(2,{card:o.intro});segs.forEach((seg,i)=>push(len(seg,+o.speed),{seg,i}));if(o.outro)push(2,{card:o.outro});return{parts:p,total:t}}
+const partAt=(p,T)=>p.find(x=>T<x.start+x.len)||p[p.length-1];
+function size(segs,o){const s=segs[0],turn=o.rot%180,a=s.w*(1-(+o.L+ +o.R)/100),b=s.h*(1-(+o.T+ +o.B)/100),r=+o.ratio||(turn?b/a:a/b),e=n=>Math.round(n/2)*2;return[e(r>=1?o.res*r:+o.res),e(r>=1?+o.res:o.res/r)]}
+function paint(c,img,part,T,src,o,events,pip){
+ const x=c.getContext('2d'),W=c.width,H=c.height;x.fillStyle=o.bg;x.fillRect(0,0,W,H);
+ const write=(s,y,z)=>{x.font='bold '+z+'px system-ui';x.textAlign='center';x.lineWidth=z/8;x.strokeStyle='#000';x.fillStyle='#fff';x.strokeText(s,W/2,y,W*.95);x.fillText(s,W/2,y,W*.95)};
+ if(part.card)return write(part.card,H/2,W/14);
+ const s=part.seg,vw=img&&(img.videoWidth||img.width),vh=img&&(img.videoHeight||img.height);
+ if(vw){const sw=vw*(1-(+o.L+ +o.R)/100),sh=vh*(1-(+o.T+ +o.B)/100),turn=o.rot%180,k=Math.min(W/(turn?sh:sw),H/(turn?sw:sh));
+  x.save();x.globalAlpha=o.opacity*(o.fade?Math.max(0,Math.min(1,(T-part.start)*2,(part.start+part.len-T)*2)):1);x.filter=o.filter;x.translate(W/2,H/2);x.rotate(o.rot*Math.PI/180);x.drawImage(img,vw*o.L/100,vh*o.T/100,sw,sh,-sw*k/2,-sh*k/2,sw*k,sh*k);x.restore()}
+ if(pip){const w=pip.videoWidth||pip.width,h=pip.videoHeight||pip.height;w&&x.drawImage(pip,W*.68,H*.04,W*.28,W*.28*h/w)}
+ if(o.sticker){x.font=W/8+'px system-ui';x.fillText(o.sticker,W*.1,H*.18)}
+ events.forEach(e=>e.clip===s.clip.id&&src>=e.t&&src<e.end&&write(e.text,H*.9,W/22))
+}
+async function mix({segs,o,music,voices,sfx}){
+ const {parts,total}=layout(segs,o),c=new OfflineAudioContext(2,Math.ceil(total*48000),48000);
+ const node=(buf,gain,to=c.destination)=>{const s=c.createBufferSource(),g=c.createGain();s.buffer=buf;g.gain.value=gain;s.connect(g);g.connect(to);return[s,g]};
+ let bus=c.destination;if(o.denoise){const h=c.createBiquadFilter(),l=c.createBiquadFilter();h.type='highpass';h.frequency.value=120;l.type='lowpass';l.frequency.value=7500;h.connect(l);l.connect(c.destination);bus=h}
+ for(const p of parts)if(p.seg){const b=await decode(c,p.seg.clip.blob);if(b){const[s]=node(b,o.volume,bus);s.playbackRate.value=o.speed;s.start(p.start,p.seg.from,p.seg.to-p.seg.from)}}
+ const m=music,mb=m&&await decode(c,m.blob);
+ if(mb&&m.at<total){const[s,g]=node(mb,0),span=m.to-m.from,end=m.loop?total:Math.min(total,m.at+span),f=(end-m.at)/2,v=+m.vol;
+  g.gain.setValueAtTime(0,m.at);g.gain.linearRampToValueAtTime(v,m.at+Math.max(.01,Math.min(+m.fadeIn,f)));g.gain.setValueAtTime(v,end-Math.min(+m.fadeOut,f));g.gain.linearRampToValueAtTime(0,end);
+  if(m.loop){s.loop=true;s.loopStart=m.from;s.loopEnd=m.to;s.start(m.at,m.from)}else s.start(m.at,m.from,span);s.stop(end)}
+ for(const v of voices){const b=await decode(c,v.blob);b&&v.at<total&&node(b,1)[0].start(v.at)}
+ sfx.forEach(e=>{if(e.at>=total)return;const s=c.createOscillator(),g=c.createGain();s.frequency.setValueAtTime(e.kind==='ding'?1320:e.kind==='pop'?500:200,e.at);if(e.kind==='whoosh')s.frequency.exponentialRampToValueAtTime(2000,e.at+.35);g.gain.setValueAtTime(.4,e.at);g.gain.exponentialRampToValueAtTime(.001,e.at+.4);s.connect(g);g.connect(c.destination);s.start(e.at);s.stop(e.at+.4)});
+ return c.startRendering()
+}
+async function render(data,prefs,progress){
+ if(!window.VideoEncoder)throw Error('This browser lacks fast export. Update it or use Chrome or Edge.');
+ const M=await import(MB),{segs,o,events,pip}=data,{parts,total}=layout(segs,o),[W,H]=size(segs,o),fps=Math.min(+prefs.fps,60);
+ const c=document.createElement('canvas');c.width=W;c.height=H;
+ const vc=await M.getFirstEncodableVideoCodec(prefs.format==='h265'?['hevc','avc','vp9']:['avc','vp9'],{width:W,height:H}),ac=await M.getFirstEncodableAudioCodec(['aac','opus']);
+ if(!vc)throw Error('This device cannot encode that size. Choose a smaller export size.');
+ const out=new M.Output({format:new M.Mp4OutputFormat(),target:new M.BufferTarget()}),vs=new M.CanvasSource(c,{codec:vc,bitrate:RATE[o.res]});out.addVideoTrack(vs,{frameRate:fps});
+ let as;if(ac){as=new M.AudioBufferSource({codec:ac,bitrate:+prefs.abr});out.addAudioTrack(as)}
+ const open=async b=>{const i=new M.Input({source:new M.BlobSource(b),formats:M.ALL_FORMATS}),t=await i.getPrimaryVideoTrack();return{sink:new M.CanvasSink(t,{poolSize:2}),dur:await i.computeDuration()}};
+ const over=pip&&await open(pip);await out.start();as&&await as.add(await mix(data));
+ let n=0;const count=Math.ceil(total*fps);
+ const frame=async(p,img)=>{const T=n/fps,q=over&&await over.sink.getCanvas(T%over.dur);paint(c,img,p,T,p.seg?p.seg.from+(T-p.start)*o.speed:0,o,events,q&&q.canvas);await vs.add(T,1/fps);if(n++%10===0)progress(Math.round(n/count*100))};
+ for(const p of parts){const end=Math.min(count,Math.ceil((p.start+p.len)*fps));
+  if(p.card){while(n<end)await frame(p);continue}
+  const times=[];for(let k=n;k<end;k++)times.push(p.seg.from+(k/fps-p.start)*o.speed);
+  let last;for await(const f of(await open(p.seg.clip.blob)).sink.canvasesAtTimestamps(times)){last=f?f.canvas:last;await frame(p,last)}}
+ await out.finalize();return new Blob([out.target.buffer],{type:'video/mp4'})
+}
+const D={res:720,ratio:0,bg:'#000000',speed:1,volume:1,denoise:false,opacity:1,filter:'none',L:0,R:0,T:0,B:0,rot:0,fade:false,sticker:'',intro:'',outro:''};
+function Editor({clips,add,notify,req,prefs}){
+ const [segs,setSegs]=useState([]),[sel,setSel]=useState(0),[o,setO]=useState(D),[events,setEvents]=useState([]),[music,setMusic]=useState(null),[voices,setVoices]=useState([]),[sfx,setSfx]=useState([]),[pip,setPip]=useState(null),[tool,setTool]=useState('Trim'),[T,setT]=useState(0),[playing,setPlaying]=useState(false),[busy,setBusy]=useState(''),[text,setText]=useState(''),[talking,setTalking]=useState(false);
+ const vid=useRef(),pv=useRef(),can=useRef(),st=useRef({}),clock=useRef(null),ctx=useRef(),hist=useRef([]),urls=useRef(new Map()),mic=useRef();
+ const urlOf=b=>urls.current.get(b)||urls.current.set(b,URL.createObjectURL(b)).get(b);
+ const {parts,total}=layout(segs,o),data={segs,o,events,music,voices,sfx,pip},seg=segs[sel];
+ Object.assign(st.current,{...data,parts,total,T});
+ const halt=()=>{if(clock.current){clock.current.src.stop();clock.current=null}setPlaying(false)};
+ const seek=t=>{halt();st.current.T=t;setT(t)};
+ useEffect(halt,[segs,o,music,voices,sfx]);
+ const play=async()=>{const c=ctx.current||(ctx.current=new AudioContext());await c.resume();const buf=await mix(st.current),from=st.current.T>=buf.duration-.1?0:st.current.T,src=c.createBufferSource();src.buffer=buf;src.connect(c.destination);halt();src.start(0,from);clock.current={src,t0:c.currentTime-from};setPlaying(true)};
+ useEffect(()=>{let f,shown=0;const loop=now=>{f=requestAnimationFrame(loop);const s=st.current;if(!s.segs.length)return;
+  let t=clock.current?ctx.current.currentTime-clock.current.t0:s.T;if(clock.current){if(t>=s.total){halt();t=s.total}s.T=t;if(now-shown>100||!clock.current){shown=now;setT(t)}}
+  const p=partAt(s.parts,t),v=vid.current,c=can.current,[W,H]=size(s.segs,s.o);if(c.width!==W||c.height!==H){c.width=W;c.height=H}
+  let src=0;if(p.seg){const u=urlOf(p.seg.clip.blob);if(v.src!==u){v.src=u;v.onloadedmetadata=()=>fixDur(v,()=>{})}src=p.seg.from+(t-p.start)*s.o.speed;
+   if(v.readyState&&isFinite(v.duration)){if(clock.current){v.playbackRate=s.o.speed;if(v.paused)v.play().catch(()=>{});if(Math.abs(v.currentTime-src)>.3)v.currentTime=src}else{if(!v.paused)v.pause();if(!v.seeking&&Math.abs(v.currentTime-src)>.04)v.currentTime=src}}}else v.pause();
+  const q=pv.current;if(s.pip){const u=urlOf(s.pip);if(q.src!==u)q.src=u;if(q.duration){const w=t%q.duration;if(!q.seeking&&Math.abs(q.currentTime-w)>.3)q.currentTime=w;clock.current?q.paused&&q.play().catch(()=>{}):q.pause()}}
+  paint(c,v,p,t,src,s.o,s.events,s.pip&&q)};
+  f=requestAnimationFrame(loop);return()=>{cancelAnimationFrame(f);clock.current&&clock.current.src.stop()}},[]);
+ const change=(list,i=sel)=>{hist.current.push(segs);setSegs(list);setSel(Math.max(0,Math.min(i,list.length-1)))};
+ const undo=()=>{const p=hist.current.pop();if(p){setSegs(p);setSel(0);seek(0)}};
+ const addClip=async(c,front)=>{try{const m=await getMeta(c.blob),s={key:Math.random(),clip:c,from:0,to:m.dur,...m};hist.current.push(st.current.segs);setSegs(a=>front?[s,...a]:[...a,s])}catch(e){notify('This video could not be opened')}};
+ useEffect(()=>{const c=req&&clips.find(c=>c.id===req.id);if(c){st.current.segs=[];hist.current=[];setSegs([]);setSel(0);setEvents([]);setVoices([]);setSfx([]);setMusic(null);seek(0);addClip(c)}},[req]);
+ const here=()=>{const p=parts.length&&partAt(parts,T);return p&&p.seg?{p,i:p.i,src:p.seg.from+(T-p.start)*o.speed}:null};
+ const inside=()=>{const h=here();if(!h||h.src<h.p.seg.from+.1||h.src>h.p.seg.to-.1){notify('Move the white playhead inside a clip first');return null}return h};
+ const split=()=>{const h=inside();if(!h)return;const s=h.p.seg;change([...segs.slice(0,h.i),{...s,to:h.src},{...s,key:Math.random(),from:h.src},...segs.slice(h.i+1)],h.i+1)};
+ const trim=side=>{const h=inside();if(h)change(segs.map((s,i)=>i===h.i?{...s,[side]:h.src}:s),h.i)};
+ const move=d=>{const j=sel+d;if(!segs[j])return;const a=[...segs];[a[sel],a[j]]=[a[j],a[sel]];change(a,j)};
+ const replace=async c=>{const m=await getMeta(c.blob),old=seg.to-seg.from;change(segs.map((s,i)=>i===sel?{key:Math.random(),clip:c,...m,from:0,to:Math.min(m.dur,old)}:s))};
+ const exportIt=async()=>{halt();setBusy('Preparing');try{const blob=await render(data,prefs,p=>setBusy('Exporting '+p+'%')),name='Edited '+segs[0].clip.name;add({id:Date.now(),name,blob});save(blob,name);notify('Export finished')}catch(e){notify('Export failed: '+e.message)}setBusy('')};
+ const voice=async()=>{if(talking){mic.current.stop();halt();setTalking(false);return}let s;try{s=await navigator.mediaDevices.getUserMedia({audio:{noiseSuppression:true,echoCancellation:true}});const r=new MediaRecorder(s),ch=[],at=T;r.ondataavailable=e=>ch.push(e.data);r.onstop=()=>{s.getTracks().forEach(t=>t.stop());setVoices(a=>[...a,{at,blob:new Blob(ch,{type:r.mimeType})}])};await play();r.start();mic.current=r;setTalking(true)}catch(e){s&&s.getTracks().forEach(t=>t.stop());notify('Microphone blocked')}};
+ const addMusic=async f=>{const b=await decode(new OfflineAudioContext(2,1,48000),f);if(!b)return notify('This audio file could not be read');setMusic({blob:f,name:f.name,dur:b.duration,from:0,to:b.duration,at:0,loop:b.duration<total,fadeIn:1,fadeOut:2,vol:.5})};
+ const listen=()=>{const a=new Audio(urlOf(music.blob)+'#t='+music.from+','+music.to);a.play();setTimeout(()=>a.pause(),8000)};
+ const ai=async()=>{if(!seg)return;setBusy('Writing captions (first time needs data)');try{const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2'),asr=await pipeline('automatic-speech-recognition','Xenova/whisper-tiny'),c=new AudioContext({sampleRate:16000}),b=await c.decodeAudioData(await seg.clip.blob.arrayBuffer());c.close();const r=await asr(b.getChannelData(0),{return_timestamps:true,chunk_length_s:30,stride_length_s:5});setEvents(a=>[...a,...r.chunks.map(k=>({clip:seg.clip.id,t:k.timestamp[0],end:k.timestamp[1]||k.timestamp[0]+3,text:k.text.trim()}))])}catch(e){notify('AI captions failed. Check your connection and that the clip has speech.')}setBusy('')};
+ const set=(k,v)=>setO(x=>({...x,[k]:v}));
+ const range=(label,v,min,max,step,fn,show)=>h`<label className="row"><span className="lab">${label}</span><input type="range" min=${min} max=${max} step=${step} value=${v} onChange=${e=>fn(+e.target.value)}/><span>${show||v}</span></label>`;
+ const os=(k,l,min,max,step)=>range(l,o[k],min,max,step,v=>set(k,v));
+ const ms=(k,l,min,max)=>range(l,music[k],min,max,.1,v=>setMusic(m=>({...m,[k]:v,...(k==='from'?{from:Math.min(v,m.to-.5)}:k==='to'?{to:Math.max(v,m.from+.5)}:{})})),k==='vol'?Math.round(music[k]*100)+'%':k.startsWith('fade')?music[k]+'s':fmt(music[k]));
+ const list=(k,l,opts)=>h`<label>${l} <select value=${o[k]} onChange=${e=>set(k,e.target.value)}>${opts.map(([v,t])=>h`<option key=${t} value=${v}>${t}</option>`)}</select></label>`;
+ const pick=(l,fn)=>h`<select value="" onChange=${e=>{const c=clips.find(c=>c.id==e.target.value);c&&fn(c)}}><option value="">${l}</option>${clips.map(c=>h`<option key=${c.id} value=${c.id}>${c.name}</option>`)}</select>`;
+ const file=(l,accept,fn)=>h`<label className="file">${l}<input type="file" hidden accept=${accept} onChange=${e=>{e.target.files[0]&&fn(e.target.files[0]);e.target.value=''}}/></label>`;
+ const check=(v,l,fn)=>h`<label><input type="checkbox" checked=${v} onChange=${e=>fn(e.target.checked)}/> ${l}</label>`;
+ const hint=t=>h`<p className="muted">${t}</p>`;
+ const tools={
+  Trim:()=>h`<div>${hint('Tap a clip block to select it. Drag the playhead to a moment, then split or trim there. To remove a middle section: split at its start, split at its end, select it, delete.')}
+   <div className="row"><button onClick=${split}>✂️ Split</button><button onClick=${()=>trim('from')}>⇤ Start clip here</button><button onClick=${()=>trim('to')}>End clip here ⇥</button></div>
+   <div className="row"><button onClick=${()=>move(-1)}>◀ Move</button><button onClick=${()=>move(1)}>Move ▶</button><button onClick=${()=>seg&&change([...segs.slice(0,sel+1),{...seg,key:Math.random()},...segs.slice(sel+1)],sel+1)}>⧉ Duplicate</button><button onClick=${()=>change(segs.filter((_,i)=>i!==sel))}>🗑 Delete</button></div>
+   <div className="row">${pick('🔁 Replace selected with…',replace)}${pick('+ Join a clip at end',c=>addClip(c))}${pick('+ Join at start',c=>addClip(c,true))}</div></div>`,
+  Music:()=>h`<div>${hint('Music always stops when the video ends.')}<div className="row">${file(music?'Change music':'🎵 Choose music','audio/*',addMusic)}${music&&h`<button onClick=${listen}>Listen</button>`}${music&&h`<button onClick=${()=>setMusic(null)}>Remove</button>`}</div>
+   ${music&&h`<div><b>${music.name}</b>${ms('from','Use song from',0,music.dur)}${ms('to','Use song until',0,music.dur)}${ms('at','Begins in video at',0,total)}${check(music.loop,'Repeat this part until the video ends',v=>setMusic({...music,loop:v}))}${ms('fadeIn','Fade in',0,10)}${ms('fadeOut','Fade out',0,10)}${ms('vol','Music volume',0,1)}</div>`}</div>`,
+  Sound:()=>h`<div>${os('volume','Video volume',0,4,.1)}<div className="row">${check(o.denoise,'Reduce noise',v=>set('denoise',v))}${list('speed','Speed',[.25,.5,1,1.5,2,4].map(n=>[n,n+'×']))}</div>
+   <div className="row"><button onClick=${voice}>${talking?'⏹ Stop voice over':'🎙 Voice over from playhead'}</button>${['pop','whoosh','ding'].map(k=>h`<button key=${k} onClick=${()=>setSfx(a=>[...a,{kind:k,at:T}])}>+ ${k}</button>`)}<button onClick=${()=>{setVoices([]);setSfx([])}}>Clear voice and effects</button></div></div>`,
+  Picture:()=>h`<div><div className="row">${list('ratio','Shape',[[0,'Original'],[16/9,'16:9'],[9/16,'9:16'],[1,'1:1'],[4/5,'4:5']])}${list('res','Export size',[360,480,720,1080,1440,2160].map(n=>[n,n+'p']))}${list('filter','Effect',[['none','None'],['grayscale(1)','Black and white'],['sepia(.7)','Warm'],['brightness(1.2)','Bright'],['contrast(1.3)','Contrast'],['blur(4px)','Blur'],['invert(1)','Invert'],['hue-rotate(90deg)','Colour shift']])}${list('sticker','Sticker',['','🔥','😂','❤️','⭐','👍','🎉'].map(s=>[s,s||'None']))}</div>
+   <div className="row"><label>Background <input type="color" value=${o.bg} onChange=${e=>set('bg',e.target.value)}/></label><button onClick=${()=>set('rot',(o.rot+90)%360)}>⟳ Rotate</button>${check(o.fade,'Fade between clips',v=>set('fade',v))}${file('Picture-in-picture','video/*',setPip)}${pip&&h`<button onClick=${()=>setPip(null)}>Remove PiP</button>`}<button onClick=${()=>can.current.toBlob(b=>{const a=document.createElement('a');a.href=URL.createObjectURL(b);a.download='screenshot.png';a.click()})}>📷 Screenshot</button></div>
+   ${os('opacity','Opacity',0,1,.05)}${os('L','Crop left',0,40,1)}${os('R','Crop right',0,40,1)}${os('T','Crop top',0,40,1)}${os('B','Crop bottom',0,40,1)}</div>`,
+  Text:()=>h`<div><div className="row"><input placeholder="Caption" value=${text} onChange=${e=>setText(e.target.value)}/><button onClick=${()=>{const q=here();if(q&&text){setEvents(a=>[...a,{clip:q.p.seg.clip.id,t:q.src,end:q.src+3,text}]);setText('')}}}>Add at playhead</button><button onClick=${ai}>✨ AI captions</button></div>
+   ${events.map((e,i)=>h`<div key=${i} className="row">${fmt(e.t)} ${e.text}<button onClick=${()=>setEvents(a=>a.filter(x=>x!==e))}>✕</button></div>`)}
+   <div className="row"><input placeholder="Intro title" value=${o.intro} onChange=${e=>set('intro',e.target.value)}/><input placeholder="Outro title" value=${o.outro} onChange=${e=>set('outro',e.target.value)}/></div></div>`};
+ return h`<section><video ref=${vid} muted playsInline preload="auto" hidden></video><video ref=${pv} muted playsInline hidden></video>
+  ${!segs.length&&h`<div><h2>Start editing</h2>${hint('Choose a video from your library. Add files on the Play tab.')}${pick('Choose a video',c=>addClip(c))} <button onClick=${undo}>↶ Undo</button></div>`}
+  <div hidden=${!segs.length}><canvas ref=${can}></canvas>
+  <fieldset disabled=${!!busy} style=${{border:0,padding:0,margin:0,minWidth:0}}>
+   <div className="row"><button className="on" onClick=${playing?halt:play}>${playing?'⏸ Pause':'▶ Play'}</button><span>${fmt(T)} / ${fmt(total)}</span><button onClick=${undo}>↶ Undo</button><button className="export" onClick=${exportIt}>${busy||'⬇ Export'}</button></div>
+   <input className="head" aria-label="Playhead" type="range" min="0" max=${total} step="0.05" value=${T} onChange=${e=>seek(+e.target.value)}/>
+   <div className="tl">${parts.map((p,i)=>h`<button key=${i} style=${{flexGrow:p.len}} className=${p.seg&&p.i===sel?'on':''} onClick=${()=>{p.seg&&setSel(p.i);seek(p.start+.01)}}>${p.seg?p.i+1:'T'} · ${fmt(p.len)}</button>`)}</div>
+   ${music&&h`<div className="muted">🎵 starts ${fmt(music.at)}${music.loop?', repeats to the end':''}</div>`}
+   <div className="row">${Object.keys(tools).map(k=>h`<button key=${k} className=${tool===k?'on':''} onClick=${()=>setTool(k)}>${k}</button>`)}</div>
+   ${tools[tool]()}
+  </fieldset></div></section>`
+}
+const FAQ=[['How do I record?','Open Record, choose internal audio or microphone, press Record, then pick a screen, window or tab. “Entire screen” captures other apps too. Phones cannot record from a web app.'],['How do I know if it is paused?','🔴 Recording means it is capturing. ⏸ Paused means it is not.'],['How do I use the face camera?','In Chrome or Edge on a computer, press Face camera before recording and record the entire screen.'],['Where are my videos?','On this device, in the Play tab playlist. Download any you want to keep safe.'],['How do I edit?','Press Edit video on the Play tab. Tap a clip block to select it and drag the playhead to choose a moment. Undo reverses clip changes.'],['How do I cut out a middle part?','Move to its start and Split, move to its end and Split, select that block, then Delete.'],['How do I replace a part?','Split around it, select it, then use Replace. The new clip fills up to the same length.'],['How do I add music?','Open Music, choose a file, set which part of the song to use and where it begins. Turn on Repeat for long videos and set the fades. It stops with the video.'],['What are Sound, Picture and Text for?','Sound: volume, noise, speed, voice over, effects. Picture: shape, crop, filters, stickers, picture-in-picture. Text: captions, AI captions, titles.'],['How do captions, chapters and playlists work?','In Play, load a .srt or .vtt file, add chapters at the current time, and tap playlist names to switch.'],['Does it work without data?','Yes. Open the hosted link once with data and wait for “ready offline” at the top. Recording, editing, export and download then work without data. For AI captions, first tap the save button in Settings.'],['Is there a watermark or fee?','No watermark and no premium features.']];
+const Help=()=>h`<section><h2>How to use DA Video Master</h2>${FAQ.map(([q,a])=>h`<details key=${q}><summary>${q}</summary><p>${a}</p></details>`)}</section>`;
+const toVtt=t=>t.startsWith('WEBVTT')?t:'WEBVTT\n\n'+t.replace(/(\d\d:\d\d:\d\d),(\d{3})/g,'$1.$2');
+function Player({clips,add,update,remove,edit}){
+ const [id,setId]=useState(null),[t,setT]=useState(0),[dur,setDur]=useState(0),[on,setOn]=useState(false),[cc,setCc]=useState(true),[ch,setCh]=useState('');
+ const clip=clips.find(c=>c.id===id)||clips[0],url=useUrl(clip&&clip.blob),v=useRef(),auto=useRef(false);
+ const [vtt,setVtt]=useState('');
+ useEffect(()=>{if(!clip||!clip.vtt){setVtt('');return}const u=URL.createObjectURL(new Blob([clip.vtt],{type:'text/vtt'}));setVtt(u);return()=>URL.revokeObjectURL(u)},[clip&&clip.vtt]);
+ useEffect(()=>{const tr=v.current&&v.current.textTracks[0];if(tr)tr.mode=cc?'showing':'hidden'});
+ const go=n=>{const i=clips.indexOf(clip)+n;if(clips[i]){auto.current=true;setId(clips[i].id)}};
+ const file=(accept,label,fn)=>h`<label className="file">${label}<input type="file" accept=${accept} hidden onChange=${e=>{e.target.files[0]&&fn(e.target.files[0]);e.target.value=''}}/></label>`;
+ return h`<section>
+  <div className="row">${file('video/*','Add a video',f=>add({id:Date.now(),name:f.name.replace(/\.\w+$/,''),blob:f}))}</div>
+  ${!clip?h`<p className="muted">Your library is empty. Record your screen or add a video.</p>`:h`<div>
+   <video ref=${v} src=${url||undefined} playsInline onPlay=${()=>setOn(true)} onPause=${()=>setOn(false)} onTimeUpdate=${e=>setT(e.target.currentTime)} onEnded=${()=>go(1)}
+    onLoadedMetadata=${e=>fixDur(e.target,d=>{setDur(d);if(auto.current){auto.current=false;v.current.play()}})}>
+    ${vtt&&h`<track key=${vtt} kind="captions" src=${vtt} default/>`}</video>
+   <div className="row"><input aria-label="Seek" type="range" min="0" max=${dur} step="0.1" value=${t} onChange=${e=>v.current.currentTime=+e.target.value}/>${fmt(t)} / ${fmt(dur)}</div>
+   <div className="row"><button onClick=${()=>go(-1)}>Previous</button><button className="on" onClick=${()=>v.current.paused?v.current.play():v.current.pause()}>${on?'⏸ Pause':'▶ Play'}</button><button onClick=${()=>go(1)}>Next</button>
+    <input aria-label="Volume" type="range" max="1" step="0.05" defaultValue="1" onChange=${e=>v.current.volume=+e.target.value}/>
+    <select aria-label="Speed" onChange=${e=>v.current.playbackRate=+e.target.value} defaultValue="1">${[.5,1,1.5,2].map(n=>h`<option key=${n} value=${n}>${n}×</option>`)}</select>
+    <button className="on" onClick=${()=>{v.current.pause();edit(clip.id)}}>Edit video</button><button onClick=${()=>v.current.requestFullscreen&&v.current.requestFullscreen()}>Full screen</button></div>
+   <div className="row">${file('.vtt,.srt','Load captions',async f=>update({...clip,vtt:toVtt(await f.text())}))}<button disabled=${!clip.vtt} onClick=${()=>setCc(!cc)}>Captions ${cc?'on':'off'}</button></div>
+   <h2>Chapters</h2><div className="row"><input placeholder="Chapter name" value=${ch} onChange=${e=>setCh(e.target.value)}/><button onClick=${()=>{update({...clip,chapters:[...(clip.chapters||[]),{t,n:ch||'Chapter'}].sort((a,b)=>a.t-b.t)});setCh('')}}>Add at ${fmt(t)}</button></div>
+   <div className="row">${(clip.chapters||[]).map((c,i)=>h`<button key=${i} onClick=${()=>v.current.currentTime=c.t}>${fmt(c.t)} ${c.n}</button>`)}</div>
+   <h2>Playlist</h2><ul>${clips.map(c=>h`<li key=${c.id}><button className=${c===clip?'on':''} onClick=${()=>{auto.current=true;setId(c.id)}}>${c.name}</button> <button onClick=${()=>save(c.blob,c.name)}>Download</button> <button onClick=${()=>remove(c.id)}>Delete</button></li>`)}</ul>
+  </div>`}</section>`
+}
+
+function App(){
+ const [tab,setTab]=useState('Record'),[clips,setClips]=useState([]),[notes,setNotes]=useState([]),[toasts,setToasts]=useState([]),[unread,setUnread]=useState(0);
+ const [prefs,setPrefs]=useState(()=>{const d={toast:true,system:false,auto:false,fps:30,res:1080,format:'h264',abr:128000,noise:true,delay:0,stopAfter:0,float:true};try{return {...d,...JSON.parse(localStorage.davm)}}catch(e){return d}});
+ const [req,setReq]=useState(null);const [offline,setOffline]=useState('Saving tools for offline use…');const pr=useRef(prefs);pr.current=prefs;
+ const pref=(k,v)=>{const p={...pr.current,[k]:v};setPrefs(p);try{localStorage.davm=JSON.stringify(p)}catch(e){}};
+ const notify=msg=>{const id=Math.random();setNotes(n=>[{id,msg,at:new Date().toLocaleTimeString()},...n]);setUnread(u=>u+1);
+  if(pr.current.toast){setToasts(a=>[...a,{id,msg}]);setTimeout(()=>setToasts(a=>a.filter(x=>x.id!==id)),3500)}
+  if(pr.current.system&&window.Notification&&Notification.permission==='granted'){try{new Notification('DA Video Master',{body:msg})}catch(e){}}};
+ useEffect(()=>{store('readonly',s=>s.getAll()).then(a=>setClips(c=>[...a.reverse(),...c])).catch(()=>notify('Local storage is unavailable. Download videos to keep them.'));navigator.storage&&navigator.storage.persist&&navigator.storage.persist();(async()=>{try{const w=navigator.serviceWorker;await w.register('sw.js');if(!w.controller)await new Promise(ok=>w.addEventListener('controllerchange',ok,{once:true}));await import(MB);setOffline('✓ Record, edit and export are ready offline')}catch(e){setOffline('Offline use is not ready. Open the hosted link once with data.')}})()},[]);
+ useEffect(()=>{if(tab==='Alerts'&&unread)setUnread(0)},[tab,unread]);
+ const put=c=>store('readwrite',s=>s.put(c)).catch(()=>notify('Could not save to local storage. Download the video to keep it.'));
+ const add=c=>{setClips(a=>[c,...a]);put(c)};
+ const update=c=>{setClips(a=>a.map(x=>x.id===c.id?c:x));put(c)};
+ const remove=id=>{setClips(a=>a.filter(x=>x.id!==id));store('readwrite',s=>s.delete(id)).catch(()=>{})};
+ const check=(k,l)=>h`<p><label><input type="checkbox" checked=${prefs[k]} onChange=${e=>{pref(k,e.target.checked);if(k==='system'&&e.target.checked&&window.Notification)Notification.requestPermission()}}/> ${l}</label></p>`;
+ return h`<main><h1><img src="icon.svg" alt="" width="40" height="40" style=${{verticalAlign:'middle',marginRight:10}}/>DA Video Master</h1><div className="muted" role="status">${offline}</div>
+  <nav>${['Record','Edit','Play','Alerts','Help'].map(n=>h`<button key=${n} className=${tab===n?'on':''} onClick=${()=>setTab(n)}>${n==='Alerts'?'Settings':n}${n==='Alerts'&&unread?' ('+unread+')':''}</button>`)}</nav>
+  <div hidden=${tab!=='Record'}><${Recorder} prefs=${prefs} add=${add} notify=${notify} settings=${()=>setTab('Alerts')}/></div>
+  <div hidden=${tab!=='Edit'}><${Editor} req=${req} prefs=${prefs} clips=${clips} add=${add} notify=${notify}/></div>
+  <div hidden=${tab!=='Play'}>${tab==='Play'&&h`<${Player} clips=${clips} add=${add} update=${update} remove=${remove} edit=${id=>{setReq({id,n:Date.now()});setTab('Edit')}}/>`}</div>
+  <div hidden=${tab!=='Alerts'}><h2>Settings</h2>${check('toast','Show pop-up messages')}${check('system','Show system notifications')}${check('auto','Download each recording automatically')}
+   ${check('float','Show the floating controls button (computer Chrome or Edge)')}${check('noise','Noise cancellation for microphone')}
+   ${[['res','Resolution',[[144,'144p'],[360,'360p'],[480,'480p'],[720,'720p'],[1080,'1080p'],[1440,'2K'],[2160,'4K']]],['format','Format',[['h264','MP4 H.264'],['h265','MP4 H.265/HEVC']]],['fps','Frame rate',[24,30,48,60,90,120].map(n=>[n,n+' fps'])],['abr','Audio quality',[[96000,'Standard'],[128000,'High'],[256000,'Best']]],['delay','Countdown',[[0,'None'],[3,'3 seconds'],[10,'10 seconds']]],['stopAfter','Auto-stop',[[0,'Off'],[5,'5 minutes'],[30,'30 minutes'],[60,'1 hour']]]].map(([k,l,o])=>h`<p key=${k}><label>${l} <select value=${prefs[k]} onChange=${e=>pref(k,e.target.value)}>${o.map(([v,t])=>h`<option key=${v} value=${v} disabled=${k==='format'&&window.MediaRecorder&&!mime(v).includes(v==='h265'?'hvc1':'mp4')}>${t}</option>`)}</select></label></p>`)}
+   <p><button onClick=${async()=>{notify('Downloading the AI caption tool');try{const {pipeline}=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2');await pipeline('automatic-speech-recognition','Xenova/whisper-tiny');notify('AI captions are ready offline')}catch(e){notify('Download failed. Check your data connection.')}}}>Save AI captions for offline use (large download)</button></p>
+   <${Advice} use=${p=>{const n={...pr.current,...p};setPrefs(n);try{localStorage.davm=JSON.stringify(n)}catch(e){}notify('Recommended settings applied')}}/>
+   <h2>Notifications</h2>${notes.length?h`<div><button onClick=${()=>setNotes([])}>Clear all</button><ul>${notes.map(n=>h`<li key=${n.id}>${n.msg} <span className="muted">${n.at}</span></li>`)}</ul></div>`:h`<p className="muted">Nothing yet. Recording and export updates appear here.</p>`}</div>
+  <div hidden=${tab!=='Help'}><${Help}/></div>
+  <footer className="muted">© 2027 David Ademolu (Gentleprince). All rights reserved. <a href="privacy.html">Privacy</a>
+  <p><button onClick=${async()=>{if(!confirm('Delete all saved videos and settings on this device?'))return;await store('readwrite',x=>x.clear());localStorage.removeItem('davm');location.reload()}}>Delete all my data</button></p></footer>
+  <div className="toasts" role="status">${toasts.map(x=>h`<div key=${x.id}>${x.msg}</div>`)}</div></main>`
+}
+ReactDOM.createRoot(document.getElementById('root')).render(h`<${App}/>`);
+</script></body></html>
